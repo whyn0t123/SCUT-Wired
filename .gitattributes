@@ -1,5 +1,6 @@
 * text=auto eol=lf
-*.cmd text eol=crlf
+# Preserve the CRLF bytes already stored in the Windows batch script.
+*.cmd -text
 *.ps1 text eol=crlf
 *.ico binary
 *.png binary
