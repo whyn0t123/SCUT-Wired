@@ -35,6 +35,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(build.PIN.sub(b"", staged), build.PIN.sub(b"", original))
         self.assertEqual(storage.read_bytes(), original)
         self.assertEqual({f.name for f in (self.stage / "src").iterdir()}, set(build.CS_INPUTS))
+        self.assertEqual({f.name for f in (self.stage / "src").glob("*.cs")},
+                         {f.name for f in (build.ROOT / "src").glob("*.cs")})
 
     def test_rejects_small_binary(self):
         with self.assertRaises(ValueError):
