@@ -18,7 +18,7 @@ UPSTREAM = "c945f2d6410eac510c77f8a59c92d157728a9111"
 ARCHIVE = "drcom4scut-0.6.1-scut23-x64.zip"
 BINARY = "drcom4scut.exe"
 MAX_PACKAGE = 8 * 1024 * 1024
-CS_INPUTS = ("Check.cs", "Dashboard.cs", "Engine.cs", "Program.cs",
+CS_INPUTS = ("Check.cs", "Dashboard.cs", "Engine.cs", "Npcap.cs", "NpcapGuide.cs", "Program.cs",
              "Session.cs", "Shared.cs", "Storage.cs", "Wired.ico", "build.cmd")
 PIN = re.compile(rb'(public const string Checksum=")[0-9a-f]{64}(";)')
 LICENSES = ("LICENSE", "COPYING3")
