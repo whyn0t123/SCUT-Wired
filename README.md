@@ -2,19 +2,25 @@
 
 面向华南理工大学有线校园网的第三方 Windows 托盘客户端。选择网卡后可以手动连接，也可以在登录 Windows 后自动连接。窗口分别显示 EAP 认证和 UDP 会话状态，方便判断连不上网时该从哪里查起。
 
-**桌面端 2.5 测试版 · 认证核心 2.3 · Windows 10/11 x64 · LGPL-3.0-or-later**
+**桌面端 2.6 测试版 · 认证核心 2.3 · Windows 10/11 x64 · LGPL-3.0-or-later**
 
 本项目由社区独立维护，与华南理工大学及上游项目无官方隶属关系。请在获准使用的校园网内用自己的账号连接，遵守学校的网络管理规定。
 
-**[下载 Windows x64 成品 ZIP](https://github.com/whyn0t123/SCUT-Wired/releases/download/v2.5.0-beta.1/SCUT-Wired-2.5.0-beta.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.5.0-beta.1) · [全部版本](https://github.com/whyn0t123/SCUT-Wired/releases)
+**[下载 Windows x64 成品 ZIP](https://github.com/whyn0t123/SCUT-Wired/releases/download/v2.6.0-beta.1/SCUT-Wired-2.6.0-beta.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.6.0-beta.1) · [2.5 测试版](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.5.0-beta.1) · [全部版本](https://github.com/whyn0t123/SCUT-Wired/releases)
 
 ## 第一次使用
 
-1. 确认已在[学校网上营业厅](https://net.scut.edu.cn/)开通宿舍校园网，按学校分配的信息配置电脑的有线 IPv4 地址、网关和 DNS。
-2. 确认电脑有 .NET Framework 4.8。下载上方成品 ZIP，完整解压到固定文件夹。`Wired.exe` 和 `drcom4scut-0.6.1-scut23-x64.zip` 必须在同一目录，内层 ZIP 无需解压。GitHub 的 **Source code** 压缩包供自行编译使用。
-3. 双击 `Wired.exe`。客户端会自动检测 Npcap。若提示缺少驱动，按[下方图示](#安装-npcap)安装。检测到可用的安装时可直接继续。
-4. 接好网线，让其他认证客户端正常下线并退出。选择接网线的以太网卡，点击 **离线自检**。自检使用模拟账号，不会登录校园网。
-5. 输入宿舍校园网账号和密码，点击 **连接校园网**。看到“完整认证成功”后，用浏览器验证联网。
+确认电脑有 .NET Framework 4.8，下载上方成品 ZIP，完整解压到固定文件夹。双击 `Wired.exe`，保留同目录的 `drcom4scut-0.6.1-scut23-x64.zip`，内层 ZIP 无需解压。GitHub 的 **Source code** 压缩包供自行编译使用。
+
+**还没开通宿舍网？先查电脑的有线 MAC，去学校登记，拿到分配的 IP 后再配网。** 已登记、已配置好这台电脑的同学可直接跳到第 4 步。
+
+1. **获取 MAC。** 插好实际使用的网线和转接器。在主界面选择对应的以太网卡，点 **配网向导 → 获取并登记 MAC → 复制 MAC**。查 MAC 无需联网、安装 Npcap 或已有 IP。也可按 `Win + R`，输入 `cmd`，执行 `ipconfig /all`，找对应以太网适配器的 **物理地址**。
+2. **到学校登记。** 打开[学校网上营业厅](https://net.scut.edu.cn/CampusNetWork/index?id=scut)，在开网或更换 MAC 业务中填入刚才的地址，由本人提交。电脑还不能上网时可以用手机办理。办结后进入 **快捷通道 → 个人信息**，核对登记的 MAC，查看 IP 地址、掩码、网关、主 DNS 和备 DNS。
+3. **配置 IP 和 DNS。** 在向导点 **已登记，下一步**，逐项填写或点 **粘贴网络参数**。确认登记 MAC 与本机一致后，选择 **自动写入** 或 **手动设置**。操作可能短暂断网。请先退出其他认证客户端，并保存原来的配置。
+4. **检查驱动。** 客户端会自动检测 Npcap。若缺少驱动，点主界面右下角的 **Npcap 引导**，按[下方图示](#安装-npcap)安装。其他认证客户端正常下线并退出后，选好网卡，点 **离线自检**。自检使用模拟账号，不会登录校园网。
+5. **连接校园网。** 输入宿舍校园网账号和密码，点击 **连接校园网**。看到“完整认证成功”后，用浏览器验证联网。
+
+[查看图文配网教程](docs/USAGE.md#首次配网) · [找不到网卡或需要恢复原配置](docs/USAGE.md#无法写入或需要恢复)
 
 需要自动连接时，先断开，在个人电脑上勾选 **在本机加密记住密码** 和 **登录 Windows 后在托盘自动连接**，点击 **保存设置**，再连接。关闭窗口后程序仍在托盘运行。要主动下线，请先点 **断开连接**，再点 **退出程序**。
 
