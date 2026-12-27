@@ -1,0 +1,757 @@
+--- a/build.rs
++++ b/build.rs
+@@ -4,6 +4,14 @@
+         std::env::var("TARGET").expect("Cargo build target")
+     );
+     println!("cargo:rerun-if-changed=build.rs");
++    // Resolve the user-mode wait functions before older windows-sys archives
++    // can resolve them to vertdll.dll in unoptimized MinGW builds.
++    if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-gnu") {
++        println!("cargo:rustc-link-lib=synchronization");
++        for name in ["WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle"] {
++            println!("cargo:rustc-link-arg=-Wl,--undefined=__imp_{name}");
++        }
++    }
+     // Inspection commands and packet-free tests must run before Npcap is
+     // installed. Real capture still loads the official runtime when first used.
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -45,6 +45,9 @@
+     interface: &'a str,
+     local_ip: Option<IpAddr>,
+     eap_authenticated: bool,
++    eap_idle_extended: bool,
++    #[serde(skip_serializing_if = "str::is_empty")]
++    udp_issue: &'static str,
+     online: bool,
+     updated_at: String,
+ }
+@@ -57,6 +60,58 @@
+     ip: Option<IpAddr>,
+     eap: bool,
+     online: bool,
++) -> Result<(), String> {
++    write_status_with_idle(
++        settings,
++        phase,
++        interface,
++        ip,
++        eap,
++        online,
++        Health::default(),
++    )
++}
++
++#[derive(Default, Clone, Copy)]
++struct Health {
++    extended: bool,
++    issue: &'static str,
++}
++
++fn connection_health(
++    no_udp: bool,
++    authorized: bool,
++    ready: bool,
++    idle: eap::IdleStatus,
++    issue: &'static str,
++) -> (bool, Health) {
++    use eap::IdleStatus;
++    let waiting = !no_udp && idle == IdleStatus::WaitingUdp;
++    let online = complete_online(no_udp, authorized, ready) && !waiting;
++    let detail = if !authorized || no_udp || online {
++        ""
++    } else if waiting && issue.is_empty() {
++        "waiting"
++    } else {
++        issue
++    };
++    (
++        online,
++        Health {
++            extended: online && idle == IdleStatus::FreshUdp,
++            issue: detail,
++        },
++    )
++}
++
++fn write_status_with_idle(
++    settings: &Settings,
++    phase: &str,
++    interface: &str,
++    ip: Option<IpAddr>,
++    eap: bool,
++    online: bool,
++    health: Health,
+ ) -> Result<(), String> {
+     let Some(path) = &settings.status_file else {
+         return Ok(());
+@@ -69,6 +124,8 @@
+         interface,
+         local_ip: ip,
+         eap_authenticated: eap,
++        eap_idle_extended: online && eap && health.extended,
++        udp_issue: health.issue,
+         online,
+         updated_at: chrono::Utc::now().to_rfc3339(),
+     };
+@@ -209,9 +266,21 @@
+         info!("Start asynchronous client on {name} ({mac}, {ip})");
+         let (auth_tx, mut auth_rx) = watch::channel(ChannelData::stopped());
+         let (ready_tx, mut ready_rx) = watch::channel(false);
+-        let mut process = eap::Process::new(&settings, device.clone(), auth_tx);
++        let (activity_tx, activity_rx) = watch::channel(None);
++        let (issue_tx, issue_rx) = watch::channel("");
++        let mut process =
++            eap::Process::new(&settings, device.clone(), auth_tx).with_activity(activity_rx);
++        let mut idle_extension = process.idle_extension();
+         let eap_session = process.start();
+-        let udp_session = udp_supervisor(&settings, auth_rx.clone(), ready_tx, mac, ip);
++        let udp_session = udp_supervisor(
++            &settings,
++            auth_rx.clone(),
++            ready_tx,
++            activity_tx,
++            issue_tx,
++            mac,
++            ip,
++        );
+         let mut established = false;
+         let mut reported_online = false;
+         let mut connection_hooks = ConnectionHooks::new(&settings.hooks, &name, Some(ip));
+@@ -220,8 +289,14 @@
+             link_check.tick().await;
+             loop {
+                 let authorized = auth_rx.borrow().state == State::Success;
+-                let online = complete_online(settings.no_udp, authorized, *ready_rx.borrow());
+-                write_status(
++                let (online, health) = connection_health(
++                    settings.no_udp,
++                    authorized,
++                    *ready_rx.borrow(),
++                    *idle_extension.borrow(),
++                    *issue_rx.borrow(),
++                );
++                write_status_with_idle(
+                     &settings,
+                     if online {
+                         "online"
+@@ -234,6 +309,7 @@
+                     Some(ip),
+                     authorized,
+                     online,
++                    health,
+                 )?;
+                 online_tx.send_replace(online);
+                 if online {
+@@ -252,6 +328,7 @@
+                 tokio::select! {
+                     _ = shutdown(&mut stop) => return Ok::<SessionEnd, String>(SessionEnd::Shutdown),
+                     changed = auth_rx.changed() => { if changed.is_err() { return Ok::<SessionEnd, String>(SessionEnd::Restart); } }
++                    changed = idle_extension.changed(), if !settings.no_udp => { if changed.is_err() { return Ok::<SessionEnd, String>(SessionEnd::Restart); } }
+                     changed = ready_rx.changed(), if !settings.no_udp => { if changed.is_err() { return Ok::<SessionEnd, String>(SessionEnd::Restart); } }
+                     _ = link_check.tick() => {
+                         // Respect a deliberately fixed local IP, otherwise reopen
+@@ -371,12 +448,20 @@
+     settings: &Settings,
+     mut auth: watch::Receiver<ChannelData>,
+     ready: watch::Sender<bool>,
++    activity: watch::Sender<Option<tokio::time::Instant>>,
++    issue: watch::Sender<&'static str>,
+     mac: pnet::datalink::MacAddr,
+     source: IpAddr,
+ ) {
+-    let mut backoff = Backoff::new(settings.reconnect, settings.reconnect_max);
++    // Keep the EAP backoff untouched. Bound only the pause between UDP
++    // attempts, and preserve any explicit longer initial pause.
++    let mut backoff = Backoff::new(
++        settings.reconnect,
++        settings.reconnect_max.min(30).max(settings.reconnect),
++    );
+     loop {
+         while auth.borrow().state != State::Success {
++            issue.send_replace("");
+             if auth.changed().await.is_err() {
+                 return;
+             }
+@@ -399,16 +484,20 @@
+                         source,
+                         dns,
+                     )
+-                    .with_ready(ready.clone());
++                    .with_ready(ready.clone())
++                    .with_activity(activity.clone())
++                    .with_issue(issue.clone());
+                     let state = process.start().await;
+                     (state, process.has_been_ready())
+                 }
+                 None => {
++                    issue.send_replace("bind");
+                     error!("Cannot bind UDP socket to selected interface address {source}");
+                     (State::Quit, false)
+                 }
+             },
+             None => {
++                issue.send_replace("dns");
+                 error!("Cannot resolve {} using selected interface", settings.host);
+                 (State::Stop, false)
+             }
+@@ -564,6 +653,24 @@
+         assert_eq!(huge.delay().as_secs(), u64::MAX);
+     }
+     #[test]
++    fn expired_udp_is_offline_even_before_the_first_retry_budget_elapses() {
++        use eap::IdleStatus::*;
++        let (online, waiting) = connection_health(false, true, true, WaitingUdp, "");
++        assert!(!online);
++        assert_eq!(waiting.issue, "waiting");
++        assert!(!waiting.extended);
++        let (online, retry) = connection_health(false, true, false, WaitingUdp, "dns");
++        assert!(!online);
++        assert_eq!(retry.issue, "dns");
++        let (online, restored) = connection_health(false, true, true, FreshUdp, "hello");
++        assert!(online && restored.extended);
++        assert_eq!(restored.issue, "");
++        assert!(!connection_health(false, false, true, FreshUdp, "").0);
++        assert!(!connection_health(false, true, false, FreshUdp, "").0);
++        assert!(connection_health(true, true, false, Normal, "").0);
++    }
++
++    #[test]
+     fn private_status_contains_no_authentication_material() {
+         let status = Status {
+             schema: 1,
+@@ -573,11 +680,14 @@
+             interface: "eth0",
+             local_ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+             eap_authenticated: true,
++            eap_idle_extended: true,
++            udp_issue: "",
+             online: true,
+             updated_at: "test".into(),
+         };
+         let text = serde_json::to_string(&status).unwrap();
+         assert!(text.contains("\"online\":true"));
++        assert!(text.contains("\"eap_idle_extended\":true"));
+         for secret in ["password", "username", "md5", "challenge"] {
+             assert!(!text.contains(secret));
+         }
+@@ -610,6 +720,8 @@
+                 &settings,
+                 auth,
+                 ready,
++                watch::channel(None).0,
++                watch::channel("").0,
+                 pnet::datalink::MacAddr::new(2, 0, 0, 0, 0, 1),
+                 "127.0.0.1".parse().unwrap(),
+             )
+--- a/src/eap.rs
++++ b/src/eap.rs
+@@ -50,6 +50,14 @@
+     bytes: Vec<u8>,
+     retries: u32,
+     deadline: Instant,
++}
++
++/// Local status only. A UDP timeout never represents an EAP rejection.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub(crate) enum IdleStatus {
++    Normal,
++    FreshUdp,
++    WaitingUdp,
+ }
+ 
+ pub struct Process<'a, T = Device> {
+@@ -60,6 +68,9 @@
+     data: ProcessData,
+     pending: Option<PendingPacket>,
+     heartbeat: Option<Instant>,
++    udp_activity: Option<watch::Receiver<Option<Instant>>>,
++    authenticated_at: Option<Instant>,
++    idle_extended: watch::Sender<IdleStatus>,
+ }
+ 
+ impl<'a> Process<'a> {
+@@ -97,11 +108,53 @@
+             },
+             pending: None,
+             heartbeat: None,
++            udp_activity: None,
++            authenticated_at: None,
++            idle_extended: watch::channel(IdleStatus::Normal).0,
+         }
+     }
+ 
+     fn interval(&self) -> Duration {
+         Duration::from_millis(self.settings.retry.interval.max(1) as u64)
++    }
++
++    pub(crate) fn with_activity(mut self, activity: watch::Receiver<Option<Instant>>) -> Self {
++        self.udp_activity = Some(activity);
++        self
++    }
++
++    pub(crate) fn idle_extension(&self) -> watch::Receiver<IdleStatus> {
++        self.idle_extended.subscribe()
++    }
++
++    // This is a local inactivity timer, never a source of authorization.
++    // An explicit failure, a new challenge or loss of the device always wins.
++    fn active_udp_deadline(&self, now: Instant) -> Option<Instant> {
++        if self.settings.no_udp || self.heartbeat.is_none() || self.pending.is_some() {
++            return None;
++        }
++        let receiver = self.udp_activity.as_ref()?;
++        receiver.has_changed().ok()?;
++        let last = (*receiver.borrow())?;
++        if last <= self.authenticated_at? || last > now {
++            return None;
++        }
++        let period = Duration::from_secs(self.settings.heartbeat.udp_timeout.max(1) as u64);
++        let fresh = period.saturating_mul(2).min(self.heartbeat_duration());
++        let expiry = last.checked_add(fresh)?;
++        (expiry > now).then_some(expiry)
++    }
++
++    fn can_wait_for_udp(&self) -> bool {
++        !self.settings.no_udp
++            && !self.settings.once
++            && self.authenticated_at.is_some()
++            && self.heartbeat.is_some()
++            && self.pending.is_none()
++            && self
++                .udp_activity
++                .as_ref()
++                .is_some_and(|rx| rx.has_changed().is_ok())
+     }
+ 
+     fn retry_count(&self) -> u32 {
+@@ -151,6 +204,8 @@
+     }
+ 
+     async fn login_start(&mut self) -> io::Result<()> {
++        self.authenticated_at = None;
++        self.idle_extended.send_replace(IdleStatus::Normal);
+         self.pending = None;
+         self.heartbeat = None;
+         self.data.md5.clear();
+@@ -191,6 +246,7 @@
+         };
+         self.pending = None;
+         self.heartbeat = None;
++        self.idle_extended.send_replace(IdleStatus::Normal);
+         self.notify(state);
+         state
+     }
+@@ -205,6 +261,28 @@
+                 // Deadlines have priority even if irrelevant traffic is continuous.
+                 biased;
+                 _ = wait_deadline(heartbeat_at) => {
++                    if let Some(expiry) = self.active_udp_deadline(Instant::now()) {
++                        debug!("EAP idle; recent complete UDP heartbeat. Checking again at its freshness deadline.");
++                        self.heartbeat = Some(expiry);
++                        self.idle_extended.send_replace(IdleStatus::FreshUdp);
++                        continue;
++                    }
++                    // The UDP worker retries with the existing server-granted EAP
++                    // authorization. At 24 s its first 12 + 3*5 s timeout may not
++                    // even have finished yet. Stop reporting full connectivity,
++                    // but never manufacture a Logoff on this path. A normal
++                    // Identity, challenge, rejection, or interface change still
++                    // goes through the regular EAP state machine.
++                    if self.can_wait_for_udp() {
++                        self.idle_extended.send_if_modified(|value| {
++                            let changed = *value != IdleStatus::WaitingUdp;
++                            *value = IdleStatus::WaitingUdp;
++                            changed
++                        });
++                        // This only rechecks the local signal, not the server.
++                        self.heartbeat = Some(Instant::now() + Duration::from_secs(1));
++                        continue;
++                    }
+                     error!("EAP heartbeat timed out.");
+                     return Ok(State::Stop);
+                 }
+@@ -261,6 +339,7 @@
+                 Some(EAPType::Identity) => {
+                     self.pending = None;
+                     if self.heartbeat.is_some() {
++                        self.idle_extended.send_replace(IdleStatus::Normal);
+                         self.heartbeat = Some(Instant::now() + self.heartbeat_duration());
+                     }
+                     if self.heartbeat.is_none() {
+@@ -301,6 +380,8 @@
+                     }
+                     self.pending = None;
+                     self.heartbeat = None;
++                    self.authenticated_at = None;
++                    self.idle_extended.send_replace(IdleStatus::Normal);
+                     self.notify(State::Stop);
+                     self.data.challenge_id = Some(eap.identifier);
+                     let challenge = &rest[..usize::from(size)];
+@@ -334,6 +415,8 @@
+             {
+                 self.pending = None;
+                 self.heartbeat = Some(Instant::now() + self.heartbeat_duration());
++                self.authenticated_at = Some(Instant::now());
++                self.idle_extended.send_replace(IdleStatus::Normal);
+                 info!("802.1X Authorization success!");
+                 self.notify(State::Success);
+             }
+@@ -1081,4 +1164,202 @@
+             assert_eq!(notification_state(message), State::Stop);
+         }
+     }
++    #[tokio::test(start_paused = true)]
++    async fn never_ready_udp_keeps_listening_for_rejection_without_sending_logoff() {
++        let mut settings = settings();
++        settings.heartbeat.eap_timeout = 120;
++        let (link, server, mut outgoing) = link();
++        let (tx, mut state) = watch();
++        let (pulse, activity) = watch::channel(None);
++        let mut process = process(&settings, link, tx).with_activity(activity);
++        let extended = process.idle_extension();
++        let server_task = async {
++            outgoing.recv().await.unwrap();
++            outgoing.recv().await.unwrap();
++            server
++                .send(frame(eap_codes::REQUEST, 1, Some(EAPType::Identity), &[]))
++                .await
++                .unwrap();
++            outgoing.recv().await.unwrap();
++            let mut challenge = vec![16];
++            challenge.extend_from_slice(&[7; 16]);
++            server
++                .send(frame(
++                    eap_codes::REQUEST,
++                    2,
++                    Some(EAPType::Md5Challenge),
++                    &challenge,
++                ))
++                .await
++                .unwrap();
++            outgoing.recv().await.unwrap();
++            server
++                .send(frame(eap_codes::SUCCESS, 2, None, &[]))
++                .await
++                .unwrap();
++            state.wait_for(|s| s.state == State::Success).await.unwrap();
++            assert_eq!(*extended.borrow(), IdleStatus::Normal);
++
++            // Three successive 360 s deadlines without a single UDP
++            // completion. No local Logoff, no synthetic online signal.
++            for _ in 0..3 {
++                tokio::time::advance(Duration::from_secs(360)).await;
++                tokio::task::yield_now().await;
++                assert_eq!(*extended.borrow(), IdleStatus::WaitingUdp);
++                assert!(outgoing.try_recv().is_err());
++                assert_eq!(state.borrow().state, State::Success);
++            }
++            assert!(pulse.borrow().is_none());
++            server
++                .send(frame(eap_codes::FAILURE, 2, None, &[]))
++                .await
++                .unwrap();
++            state.wait_for(|s| s.state == State::Stop).await.unwrap();
++            assert_eq!(*extended.borrow(), IdleStatus::Normal);
++        };
++        let (result, ()) = tokio::join!(process.start(), server_task);
++        assert_eq!(result, State::Stop);
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn live_udp_survives_both_observed_deadlines_and_honours_eap_failure() {
++        for (base, lose_udp) in [(60, false), (120, false), (120, true)] {
++            let mut settings = settings();
++            settings.heartbeat.eap_timeout = base;
++            let (link, server, mut outgoing) = link();
++            let (tx, mut state) = watch();
++            let (pulse, activity) = watch::channel(None);
++            let mut process = process(&settings, link, tx).with_activity(activity);
++            let extended = process.idle_extension();
++            let server_task = async {
++                outgoing.recv().await.unwrap();
++                outgoing.recv().await.unwrap();
++                server
++                    .send(frame(eap_codes::REQUEST, 1, Some(EAPType::Identity), &[]))
++                    .await
++                    .unwrap();
++                outgoing.recv().await.unwrap();
++                let mut challenge = vec![16];
++                challenge.extend_from_slice(&[7; 16]);
++                server
++                    .send(frame(
++                        eap_codes::REQUEST,
++                        2,
++                        Some(EAPType::Md5Challenge),
++                        &challenge,
++                    ))
++                    .await
++                    .unwrap();
++                outgoing.recv().await.unwrap();
++                server
++                    .send(frame(eap_codes::SUCCESS, 2, None, &[]))
++                    .await
++                    .unwrap();
++                state.wait_for(|s| s.state == State::Success).await.unwrap();
++                assert_eq!(*extended.borrow(), IdleStatus::Normal);
++                // Simulate 30 minutes of validated UDP completions with no
++                // additional Identity requests from the authenticator.
++                for tick in 1..=150 {
++                    tokio::time::advance(Duration::from_secs(12)).await;
++                    tokio::task::yield_now().await;
++                    assert_eq!(state.borrow().state, State::Success);
++                    if tick * 12 < base * 3 {
++                        assert_eq!(*extended.borrow(), IdleStatus::Normal);
++                    } else if tick * 12 > base * 3 {
++                        assert_eq!(*extended.borrow(), IdleStatus::FreshUdp);
++                    }
++                    pulse.send_replace(Some(Instant::now()));
++                    assert!(
++                        outgoing.try_recv().is_err(),
++                        "silent EAP must not send Logoff"
++                    );
++                }
++                if lose_udp {
++                    // A stale completion is no longer evidence of full
++                    // connectivity. Do not tear down EAP while UDP retries.
++                    let last = Instant::now();
++                    tokio::time::advance(Duration::from_secs(23)).await;
++                    tokio::task::yield_now().await;
++                    assert_eq!(state.borrow().state, State::Success);
++                    tokio::time::advance(Duration::from_secs(1)).await;
++                    tokio::task::yield_now().await;
++                    assert_eq!(last.elapsed(), Duration::from_secs(24));
++                    assert_eq!(*extended.borrow(), IdleStatus::WaitingUdp);
++                    pulse.send_replace(None);
++                    for seconds in [3, 54, 15, 360, 360] {
++                        tokio::time::advance(Duration::from_secs(seconds)).await;
++                        tokio::task::yield_now().await;
++                        assert_eq!(state.borrow().state, State::Success);
++                        assert_eq!(*extended.borrow(), IdleStatus::WaitingUdp);
++                        assert!(outgoing.try_recv().is_err());
++                    }
++                    pulse.send_replace(Some(Instant::now()));
++                    tokio::time::advance(Duration::from_secs(1)).await;
++                    tokio::task::yield_now().await;
++                    assert_eq!(*extended.borrow(), IdleStatus::FreshUdp);
++                    assert!(outgoing.try_recv().is_err());
++                }
++                server
++                    .send(frame(eap_codes::FAILURE, 2, None, &[]))
++                    .await
++                    .unwrap();
++                state.wait_for(|s| s.state == State::Stop).await.unwrap();
++                assert_eq!(*extended.borrow(), IdleStatus::Normal);
++            };
++            let (result, ()) = tokio::join!(process.start(), server_task);
++            assert_eq!(result, State::Stop);
++        }
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn udp_freshness_never_grants_auth_and_expires_after_two_intervals() {
++        let mut settings = settings();
++        settings.heartbeat.udp_timeout = 12;
++        let (link, _server, _outgoing) = link();
++        let (tx, state) = watch();
++        let (pulse, activity) = watch::channel(None);
++        let mut process = process(&settings, link, tx).with_activity(activity);
++        let now = Instant::now();
++        pulse.send_replace(Some(now));
++        assert_eq!(process.active_udp_deadline(now), None);
++        assert_eq!(state.borrow().state, State::Stop);
++        process.authenticated_at = Some(now);
++        process.heartbeat = Some(now + Duration::from_secs(180));
++        assert_eq!(
++            process.active_udp_deadline(now),
++            None,
++            "ignore old sessions"
++        );
++        let tick = now + Duration::from_secs(168);
++        pulse.send_replace(Some(tick));
++        let expiry = tick + Duration::from_secs(24);
++        assert_eq!(
++            process.active_udp_deadline(now + Duration::from_secs(180)),
++            Some(expiry)
++        );
++        assert_eq!(process.active_udp_deadline(expiry), None);
++        pulse.send_replace(None);
++        assert_eq!(process.active_udp_deadline(tick), None);
++        pulse.send_replace(Some(tick));
++        drop(pulse);
++        assert_eq!(process.active_udp_deadline(tick), None);
++        assert!(!process.can_wait_for_udp());
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn eap_only_mode_never_uses_udp_activity() {
++        let mut settings = settings();
++        settings.no_udp = true;
++        let (link, _server, _outgoing) = link();
++        let (tx, _state) = watch();
++        let (pulse, activity) = watch::channel(None);
++        let mut process = process(&settings, link, tx).with_activity(activity);
++        let now = Instant::now();
++        process.authenticated_at = Some(now);
++        process.heartbeat = Some(now + Duration::from_secs(180));
++        let tick = now + Duration::from_secs(175);
++        pulse.send_replace(Some(tick));
++        assert_eq!(process.active_udp_deadline(tick), None);
++        assert!(!process.can_wait_for_udp());
++    }
+ }
+--- a/src/integration_tests.rs
++++ b/src/integration_tests.rs
+@@ -249,12 +249,16 @@
+     });
+     let (auth, state) = watch::channel(ChannelData::stopped());
+     let (ready_tx, mut ready) = watch::channel(false);
++    let (activity_tx, activity_rx) = watch::channel(None);
++    let (issue_tx, issue_rx) = watch::channel("");
+     let mut eap =
+         eap::Process::with_transport(&settings, link, CLIENT, "127.0.0.1".parse().unwrap(), auth);
+     let udp = crate::client::udp_supervisor(
+         &settings,
+         state.clone(),
+         ready_tx,
++        activity_tx,
++        issue_tx,
+         CLIENT,
+         "127.0.0.1".parse().unwrap(),
+     );
+@@ -274,6 +278,7 @@
+             .await
+             .unwrap()
+             .unwrap();
++        assert!(activity_rx.borrow().is_some());
+         let original_checksum = state.borrow().data.clone();
+         for cycle in 0..3 {
+             let (alive, sender) = receive_from(&server).await;
+@@ -292,11 +297,14 @@
+             tokio::time::advance(Duration::from_secs(5)).await;
+             tokio::time::resume();
+         }
++        assert!(activity_rx.borrow().is_none());
++        assert_eq!(*issue_rx.borrow(), "heartbeat-alive");
+         let _new_peer = handshake(&server, 0x42).await;
+         timeout(Duration::from_secs(2), ready.wait_for(|online| *online))
+             .await
+             .unwrap()
+             .unwrap();
++        assert_eq!(*issue_rx.borrow(), "");
+         assert_eq!(state.borrow().state, State::Success);
+         assert_eq!(state.borrow().data, original_checksum);
+         assert!(
+--- a/src/udp.rs
++++ b/src/udp.rs
+@@ -60,7 +60,9 @@
+     rx: watch::Receiver<ChannelData>,
+     data: ProcessData,
+     ready: Option<watch::Sender<bool>>,
++    completed: Option<watch::Sender<Option<Instant>>>,
+     has_been_ready: bool,
++    issue: Option<watch::Sender<&'static str>>,
+ }
+ 
+ impl<'a> Process<'a> {
+@@ -81,7 +83,9 @@
+             dns,
+             data: ProcessData::default(),
+             ready: None,
++            completed: None,
+             has_been_ready: false,
++            issue: None,
+         }
+     }
+ 
+@@ -92,6 +96,25 @@
+         self
+     }
+ 
++    /// Only a completed periodic exchange is evidence of session activity.
++    /// Starting, sending, and the Windows31 startup ack do not qualify.
++    pub(crate) fn with_activity(mut self, completed: watch::Sender<Option<Instant>>) -> Self {
++        completed.send_replace(None);
++        self.completed = Some(completed);
++        self
++    }
++
++    pub(crate) fn with_issue(mut self, issue: watch::Sender<&'static str>) -> Self {
++        self.issue = Some(issue);
++        self
++    }
++
++    fn report(&self, issue: &'static str) {
++        if let Some(tx) = &self.issue {
++            tx.send_replace(issue);
++        }
++    }
++
+     /// Whether this attempt completed a UDP handshake at least once, even if a
+     /// later heartbeat failed or `start` has already cleared current readiness.
+     pub fn has_been_ready(&self) -> bool {
+@@ -99,6 +122,12 @@
+     }
+ 
+     fn set_ready(&mut self, ready: bool) {
++        if !ready && let Some(completed) = &self.completed {
++            completed.send_replace(None);
++        }
++        if ready {
++            self.report("");
++        }
+         self.has_been_ready |= ready;
+         if let Some(sender) = &self.ready {
+             sender.send_replace(ready);
+@@ -115,6 +144,7 @@
+ 
+     async fn transmit(&self, packet: Vec<u8>) -> Result<Pending, State> {
+         self.socket.send(packet.clone()).await.map_err(|e| {
++            self.report("send");
+             error!("UDP send failed: {e}");
+             State::Quit
+         })?;
+@@ -201,6 +231,15 @@
+                 _ = sleep_until(deadline) => {
+                     if let Some(ref mut packet) = pending {
+                         if packet.retries >= self.settings.retry.count.max(0) as u32 {
++                            self.report(match phase {
++                                Phase::ResponseAlive => "hello",
++                                Phase::ResponseInfo => "info",
++                                Phase::StartupAck | Phase::StartupDelay => "startup",
++                                Phase::HeartbeatAlive => "heartbeat-alive",
++                                Phase::Heartbeat2 => "heartbeat-2",
++                                Phase::Heartbeat4 => "heartbeat-4",
++                                Phase::Idle => "timeout",
++                            });
+                             if established && matches!(phase, Phase::HeartbeatAlive | Phase::Heartbeat2 | Phase::Heartbeat4) {
+                                 self.set_ready(false);
+                                 missed_heartbeat_cycles += 1;
+@@ -220,6 +259,7 @@
+                             return State::Stop;
+                         }
+                         if let Err(e) = self.socket.send(packet.packet.clone()).await {
++                            self.report("send");
+                             error!("UDP resend failed: {e}");
+                             return State::Quit;
+                         }
+@@ -242,7 +282,7 @@
+                 received = self.socket.receive() => {
+                     let raw = match received {
+                         Ok(raw) => raw,
+-                        Err(e) => { error!("UDP receive failed: {e}"); return State::Quit; }
++                        Err(e) => { self.report("receive"); error!("UDP receive failed: {e}"); return State::Quit; }
+                     };
+                     let next = match (phase, HeaderType::from_vec(&raw)) {
+                         (Phase::ResponseAlive, HeaderType::MiscResponseAlive) if raw.len() >= 12 => {
+@@ -284,6 +324,9 @@
+                         }
+                         (Phase::Heartbeat4, HeaderType::MiscHeartbeat) if raw.len() >= 6 && HeartbeatType::from_vec(&raw).0 == 4 => {
+                             info!("UDP heartbeat completed.");
++                            if let Some(completed) = &self.completed {
++                                completed.send_replace(Some(Instant::now()));
++                            }
+                             missed_heartbeat_cycles = 0;
+                             established = true;
+                             self.set_ready(true);
