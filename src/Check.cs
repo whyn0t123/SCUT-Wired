@@ -6,7 +6,7 @@ using System.Linq;
 using System.Windows.Forms;
 
 namespace Wired {
-internal static class Checks {
+internal static partial class Checks {
 #if CHECKS
     sealed class SimCore:IEngine {
         public bool? value;
@@ -231,6 +231,7 @@ internal static class Checks {
 #if CHECKS
             Console.WriteLine("Local Npcap preflight: "+Npcap.Detect());
             DriverChecks(store,s,args);
+            NetworkChecks(store,args);
 #endif
             using(var hidden=new Dashboard(store,true,true)){
                 hidden.StartPosition=FormStartPosition.Manual;hidden.ShowInTaskbar=false;

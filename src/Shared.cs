@@ -15,8 +15,8 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 [assembly:System.Reflection.AssemblyTitle("华工有线 · 独立客户端")]
-[assembly:System.Reflection.AssemblyVersion("2.5.0.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.5.0-beta.1")]
+[assembly:System.Reflection.AssemblyVersion("2.6.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.6.0-beta.1")]
 
 namespace Wired {
 class Nic {
@@ -28,17 +28,24 @@ class Nic {
         string shortName=Description.Replace(" Family Controller","").Replace(" Network Connection","");
         return Name+"  /  "+shortName;
     }
+    internal static bool IsEthernet(NetworkInterface a){
+        if(a.NetworkInterfaceType!=NetworkInterfaceType.Ethernet &&
+               a.NetworkInterfaceType!=NetworkInterfaceType.GigabitEthernet &&
+               a.NetworkInterfaceType!=NetworkInterfaceType.FastEthernetT &&
+               a.NetworkInterfaceType!=NetworkInterfaceType.FastEthernetFx)return false;
+        string desc=a.Description.ToLowerInvariant();
+        return !new[]{"bluetooth","virtual","vmware","hyper-v","loopback","-wfp ","filter","-npcap","tap-windows","kernel debug","vpn","tunnel","packet scheduler"}.Any(x=>desc.Contains(x));
+    }
     public static List<Nic> Read() {
         List<Nic> ret=new List<Nic>();
         foreach(NetworkInterface a in NetworkInterface.GetAllNetworkInterfaces()){
-            if(a.NetworkInterfaceType!=NetworkInterfaceType.Ethernet &&
-               a.NetworkInterfaceType!=NetworkInterfaceType.GigabitEthernet &&
-               a.NetworkInterfaceType!=NetworkInterfaceType.FastEthernetT &&
-               a.NetworkInterfaceType!=NetworkInterfaceType.FastEthernetFx) continue;
-            string desc=a.Description.ToLowerInvariant();
-            if(new[]{"bluetooth","virtual","vmware","hyper-v","loopback","-wfp ","filter","-npcap","tap-windows","kernel debug","vpn","tunnel","packet scheduler"}.Any(x=>desc.Contains(x))) continue;
+            if(!IsEthernet(a))continue;
             Nic n=new Nic {Name=a.Name,Description=a.Description,Id=a.Id,Up=a.OperationalStatus==OperationalStatus.Up};
             ret.Add(n);
+            // A new subscriber needs the wired MAC before receiving any IP settings.
+            try{
+                n.Mac=Campus.Mac(a.GetPhysicalAddress().ToString()).Replace('-',':');
+            }catch(NetworkInformationException){n.Mac="";}
             try {
                 n.Speed=a.Speed;
                 IPInterfaceProperties props=a.GetIPProperties();
@@ -46,10 +53,8 @@ class Nic {
                   !IPAddress.IsLoopback(x.Address) && !x.Address.ToString().StartsWith("169.254.") &&
                   !x.Address.Equals(IPAddress.Any)).Select(x=>x.Address.ToString()).OrderBy(s=>s).ToArray();
                 var gws=props.GatewayAddresses.Select(x=>x.Address).Where(x=>x.AddressFamily==AddressFamily.InterNetwork && !x.Equals(IPAddress.Any)).Select(x=>x.ToString()).OrderBy(s=>s).ToArray();
-                var mac=a.GetPhysicalAddress().GetAddressBytes();
-                n.Mac=String.Join(":",mac.Select(x=>x.ToString("X2")).ToArray());
                 n.Ip=addrs.FirstOrDefault();
-                if(n.Up && addrs.Length>0 && gws.Length>0 && mac.Length==6)
+                if(n.Up && addrs.Length>0 && gws.Length>0 && n.Mac.Length==17)
                     n.Binding=Package.Digest(a.Id+"|"+n.Mac+"|"+String.Join(",",gws));
             } catch(NetworkInformationException){}
             try {

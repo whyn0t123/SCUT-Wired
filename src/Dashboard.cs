@@ -27,7 +27,7 @@ sealed class Dashboard:Form {
     NotifyIcon tray;
     ToolStripItem trayStop;
     ContextMenuStrip menu;
-    Button run,save,clear,rescan,manager,verify,driverButton;
+    Button run,save,clear,rescan,manager,verify,driverButton,networkButton;
     Label badge,note,speed,down,up,duration,coreLabel,drive;
     ComboBox adapter;
     ComboBox timing;
@@ -61,13 +61,15 @@ sealed class Dashboard:Form {
         try{login.Checked=s.Login&&p.Registered();}catch{Record("无法读取自启动快捷方式。");}
         RefreshCards();
         UpdatePackage();
+        bool setup=String.IsNullOrEmpty(s.Card)&&(adapter.SelectedItem==null||((Nic)adapter.SelectedItem).Binding==null);
+        if(setup&&!test)Shown+=delegate{ShowNetwork();};
         if(!RefreshDriver().CanLaunch()){
             Record(driver.Title()+"，已暂停认证。");
-            if(!test)Shown+=delegate{if(!driver.CanLaunch())ShowDriver();};
+            if(!test&&!setup)Shown+=delegate{if(!driver.CanLaunch())ShowDriver();};
         }else if(autorun&&login.Checked){
             try{session.Start(s,false);hiddenStartup=true;}catch{Record("自动连接配置不完整，请重新保存。");}
         }
-        if(!session.Active && Package.Locate(p.Home)!=null)Record("华工有线 2.5 · 已核对 2.3 核心");
+        if(!session.Active && Package.Locate(p.Home)!=null)Record("华工有线 2.6 · 已核对 2.3 核心");
         if(!test){
             timer.Tick+=delegate{Poll();};timer.Start();
             Poll();
@@ -128,7 +130,7 @@ sealed class Dashboard:Form {
     void Build(){
         SuspendLayout();
         AutoScaleMode=AutoScaleMode.None;
-        Text="华工有线  2.5  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
+        Text="华工有线  2.6  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
         mainIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??(Icon)SystemIcons.Application.Clone();
         Icon=mainIcon;BackColor=Ui.Paper;Font=Ui.Font(10);ForeColor=Ui.Ink;
         MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -136,14 +138,17 @@ sealed class Dashboard:Form {
         var icon=new PictureBox{Image=mainIcon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Bounds=new Rectangle(22,17,35,35)};
         Controls.Add(icon);
         Ui.Label(this,"华工有线",66,11,130,44,17,true);
-        Ui.Label(this,"SCUT  /  2.5  测试版",196,19,167,32,9,true,Ui.Sea);
+        Ui.Label(this,"SCUT  /  2.6  测试版",196,19,167,32,9,true,Ui.Sea);
         coreLabel=Ui.Label(this,"",370,17,230,34,9,false,Ui.Muted);
         coreLabel.TextAlign=ContentAlignment.MiddleRight;
         manager=Ui.Button(this,"管理核心",615,17,105,34,ManageCore);
         Ui.Button(this,"退出程序",730,17,104,34,ExitApp);
 
         var left=Ui.Panel(this,22,68,330,476);
-        Ui.Label(left,"校园网登录",20,12,165,38,13,true);
+        Ui.Label(left,"校园网登录",20,12,110,38,13,true);
+        networkButton=Ui.Button(left,"配网向导",126,16,85,30,ShowNetwork);
+        networkButton.Font=Ui.Font(9,true);
+        networkButton.ForeColor=Ui.Sea;
         rescan=Ui.Button(left,"刷新网卡",219,16,91,30,RefreshCards);
         rescan.Font=Ui.Font(9);
         Ui.Label(left,"有线网卡",20,55,100,24,9,false,Ui.Muted);
@@ -213,6 +218,13 @@ sealed class Dashboard:Form {
     void ResetChart(){
         data.Clear();previous=null;last=0;detector=new PauseDetector();plot.Invalidate();
     }
+    void ShowNetwork(){
+        if(busy||preview)return;
+        using(var guide=new NetworkGuide(profile.Home,selected,session.Active)){
+            guide.ShowDialog(this);
+        }
+        if(!session.Active){RefreshCards();RefreshDriver();Poll();}
+    }
     void RefreshCards(){
         if(session.Active)return;
         refreshing=true;
@@ -261,7 +273,7 @@ sealed class Dashboard:Form {
                 if(File.Exists(journal)){
                     try{entries=File.ReadAllLines(journal,Encoding.UTF8).Reverse().Take(300).Reverse().ToArray();}catch(IOException){}
                 }
-                var rows=new List<string>{"华工有线 2.5    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
+                var rows=new List<string>{"华工有线 2.6    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
                 rows.AddRange(entries);rows.Add("");rows.Add("时间\t链路\t协商速率(Mbps)\t下载(B/s)\t上传(B/s)\t错误包增量\t丢弃包增量");
                 rows.AddRange(data.Select(x=>x.Export()));File.WriteAllLines(dialog.FileName,rows.ToArray(),Encoding.UTF8);
                 Record("诊断记录已导出。");
@@ -292,6 +304,7 @@ sealed class Dashboard:Form {
     }
     void Render(){
         bool can=!session.Active&&!busy;
+        networkButton.Enabled=!busy;
         foreach(Control c in new Control[]{adapter,username,secret,remember,login,fixedServer,timing,rescan,save,clear,manager,verify,driverButton})c.Enabled=can;
         bool blocked=!session.Active&&!driver.CanLaunch();
         driverButton.Text=blocked?"Npcap 引导":"Npcap 已安装";
@@ -308,7 +321,7 @@ sealed class Dashboard:Form {
         var card=Current();
         if(connect||login.Checked){
             if(card==null||String.IsNullOrEmpty(card.Binding))
-                throw new InvalidDataException("请连接校园网网线，确认所选以太网已获取 IPv4 地址和默认网关。");
+                throw new InvalidDataException("请连接网线，点击「配网向导」核对有线 MAC、IPv4 地址和默认网关。");
             Engine.Config(username.Text.Trim(),selected);Engine.CheckPassword(secret.Text);
             if(savedNetwork!=""&&savedNetwork!=card.Binding &&
                 MessageBox.Show(this,"网卡或网关已变更。确认这是可信的校园有线网络，并更新绑定吗？","确认网络",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
@@ -330,7 +343,7 @@ sealed class Dashboard:Form {
         catch{Ui.Info(this,"保存失败，请检查当前用户的设置目录和启动文件夹。");}
     }
     void Forget(){
-        if(MessageBox.Show(this,"清除本机保存的账号、密码和网卡设置，同时关闭自启动？","清除设置",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
+        if(MessageBox.Show(this,"清除已保存的账号、密码、网卡选择及 IPv4 恢复备份，并关闭自启动？此操作不会改动系统网络。若需恢复，请先在配网向导中恢复。","清除设置",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
         try{
             profile.Forget();selected="";savedNetwork="";remember.Checked=false;login.Checked=false;fixedServer.Checked=false;timing.SelectedIndex=0;
             username.Clear();secret.Clear();ResetChart();RefreshCards();Record("已清除设置和自启动。");
@@ -383,7 +396,7 @@ sealed class Dashboard:Form {
     }
     void ManageCore(){
         if(session.Active||busy||preview)return;
-        using(var f=new OpenFileDialog{Title="选择华工有线 2.5 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
+        using(var f=new OpenFileDialog{Title="选择华工有线 2.6 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
             if(f.ShowDialog(this)!=DialogResult.OK)return;
             try{
                 Package.Cache(profile.Home,Package.Read(f.FileName));

@@ -8,6 +8,7 @@ static class Program {
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if(args.Length==2&&args[0]==NetworkChange.Switch)return NetworkChange.Elevated(args[1]);
         bool autorun=args.Length==1&&args[0]=="--login";
         if(args.Length>0&&!autorun)return 2;
         bool created;
