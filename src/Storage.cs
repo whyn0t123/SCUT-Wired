@@ -107,11 +107,11 @@ static class Package {
     static string Hash(byte[] b){using(var h=SHA256.Create())return BitConverter.ToString(h.ComputeHash(b)).Replace("-","").ToLowerInvariant();}
     public static string Digest(string text){return Hash(Encoding.UTF8.GetBytes(text));}
     public static byte[] Verify(byte[] b){
-        if(b.Length>Bound || Hash(b)!=Checksum)throw new InvalidDataException("校验不符。请使用 2.4 随附的 2.3 核心 ZIP。");
+        if(b.Length>Bound || Hash(b)!=Checksum)throw new InvalidDataException("校验不符。请使用 2.5 随附的 2.3 核心 ZIP。");
         return b;
     }
     public static byte[] Read(string file){
-        if(new FileInfo(file).Length>Bound)throw new InvalidDataException("请选 2.4 随附的 2.3 核心 ZIP。");
+        if(new FileInfo(file).Length>Bound)throw new InvalidDataException("请选 2.5 随附的 2.3 核心 ZIP。");
         return Verify(File.ReadAllBytes(file));
     }
     public static string Locate(string home){

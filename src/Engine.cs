@@ -47,7 +47,7 @@ namespace Wired {
                 UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=folder,
                 RedirectStandardOutput=true,RedirectStandardError=true
             };
-            using(var p=Process.Start(start)){
+            using(var p=Process.Start(Npcap.Prepare(start))){
                 var output=p.StandardOutput.ReadToEndAsync();
                 var errors=p.StandardError.ReadToEndAsync();
                 if(!p.WaitForExit(6500)){p.Kill();return false;}
@@ -76,10 +76,10 @@ namespace Wired {
             File.WriteAllText(cfg,Config(account,id,timeout,fixedServer),Utf8);
             job=new Job();
             child=new Process();
-            child.StartInfo=new ProcessStartInfo(binary,"--config session.yml --password-stdin --no-log --no-update-check "+(check?"--check-config":"--status-file status.json")){
+            child.StartInfo=Npcap.Prepare(new ProcessStartInfo(binary,"--config session.yml --password-stdin --no-log --no-update-check "+(check?"--check-config":"--status-file status.json")){
                 UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=folder,
                 RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
-            };
+            });
             // Never forward core messages to the disk or UI. Status is read separately.
             child.OutputDataReceived+=delegate{};
             child.ErrorDataReceived+=delegate{};
@@ -185,7 +185,7 @@ namespace Wired {
                 var start=new ProcessStartInfo(binary,"--config session.yml --logoff --no-log --no-update-check"){
                     UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=folder
                 };
-                using(var p=Process.Start(start)){
+                using(var p=Process.Start(Npcap.Prepare(start))){
                     if(!p.WaitForExit(3000)){p.Kill();p.WaitForExit(1000);return false;}
                     return p.ExitCode==0;
                 }

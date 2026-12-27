@@ -15,7 +15,8 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 [assembly:System.Reflection.AssemblyTitle("华工有线 · 独立客户端")]
-[assembly:System.Reflection.AssemblyVersion("2.4.0.0")]
+[assembly:System.Reflection.AssemblyVersion("2.5.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.5.0-beta.1")]
 
 namespace Wired {
 class Nic {

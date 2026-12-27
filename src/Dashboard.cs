@@ -14,6 +14,8 @@ sealed class Dashboard:Form {
     readonly Profile profile;
     readonly bool preview;
     readonly Session session;
+    readonly Func<DriverState> detectDriver;
+    DriverState driver;
     readonly Timer timer=new Timer{Interval=1000};
     readonly List<Sample> data=new List<Sample>();
     readonly List<Entry> timeline=new List<Entry>();
@@ -25,7 +27,7 @@ sealed class Dashboard:Form {
     NotifyIcon tray;
     ToolStripItem trayStop;
     ContextMenuStrip menu;
-    Button run,save,clear,rescan,manager,verify;
+    Button run,save,clear,rescan,manager,verify,driverButton;
     Label badge,note,speed,down,up,duration,coreLabel,drive;
     ComboBox adapter;
     ComboBox timing;
@@ -44,9 +46,10 @@ sealed class Dashboard:Form {
         if(v>=1024)return (v/1024.0).ToString("0.0")+" KB/s";
         return v+" B/s";
     }
-    public Dashboard(Profile p,bool autorun,bool test){
+    public Dashboard(Profile p,bool autorun,bool test,Func<DriverState> probe=null){
         profile=p;preview=test;journal=Path.Combine(p.Home,"events.txt");
-        session=new Session(p,Record);
+        detectDriver=probe??Npcap.Detect;
+        session=new Session(p,Record,RefreshDriver);
         Build();
         if(!test)InitTray();
         Settings s;
@@ -58,10 +61,13 @@ sealed class Dashboard:Form {
         try{login.Checked=s.Login&&p.Registered();}catch{Record("无法读取自启动快捷方式。");}
         RefreshCards();
         UpdatePackage();
-        if(autorun&&login.Checked){
+        if(!RefreshDriver().CanLaunch()){
+            Record(driver.Title()+"，已暂停认证。");
+            if(!test)Shown+=delegate{if(!driver.CanLaunch())ShowDriver();};
+        }else if(autorun&&login.Checked){
             try{session.Start(s,false);hiddenStartup=true;}catch{Record("自动连接配置不完整，请重新保存。");}
         }
-        if(!session.Active && Package.Locate(p.Home)!=null)Record("华工有线 2.4 · 已核对 2.3 核心");
+        if(!session.Active && Package.Locate(p.Home)!=null)Record("华工有线 2.5 · 已核对 2.3 核心");
         if(!test){
             timer.Tick+=delegate{Poll();};timer.Start();
             Poll();
@@ -122,7 +128,7 @@ sealed class Dashboard:Form {
     void Build(){
         SuspendLayout();
         AutoScaleMode=AutoScaleMode.None;
-        Text="华工有线  2.4  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
+        Text="华工有线  2.5  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
         mainIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??(Icon)SystemIcons.Application.Clone();
         Icon=mainIcon;BackColor=Ui.Paper;Font=Ui.Font(10);ForeColor=Ui.Ink;
         MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -130,7 +136,7 @@ sealed class Dashboard:Form {
         var icon=new PictureBox{Image=mainIcon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Bounds=new Rectangle(22,17,35,35)};
         Controls.Add(icon);
         Ui.Label(this,"华工有线",66,11,130,44,17,true);
-        Ui.Label(this,"SCUT  /  2.4  测试版",196,19,167,32,9,true,Ui.Sea);
+        Ui.Label(this,"SCUT  /  2.5  测试版",196,19,167,32,9,true,Ui.Sea);
         coreLabel=Ui.Label(this,"",370,17,230,34,9,false,Ui.Muted);
         coreLabel.TextAlign=ContentAlignment.MiddleRight;
         manager=Ui.Button(this,"管理核心",615,17,105,34,ManageCore);
@@ -197,8 +203,10 @@ sealed class Dashboard:Form {
                 (e.State&DrawItemState.Selected)!=0?SystemColors.HighlightText:Ui.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         };
         history.Controls.Add(events);
-        drive=Ui.Label(this,"",22,551,523,31,9,false,Ui.Muted);
-        Ui.Label(this,"关闭窗口后驻留托盘",546,551,167,31,9,false,Ui.Muted).TextAlign=ContentAlignment.MiddleRight;
+        drive=Ui.Label(this,"",22,551,403,31,9,false,Ui.Muted);
+        Ui.Label(this,"关闭窗口后驻留托盘",432,551,148,31,9,false,Ui.Muted).TextAlign=ContentAlignment.MiddleRight;
+        driverButton=Ui.Button(this,"Npcap 检测",592,550,128,32,ShowDriver);
+        driverButton.Font=Ui.Font(9,true);
         verify=Ui.Button(this,"离线自检",730,550,104,32,Verify);
         ResumeLayout(false);
     }
@@ -253,7 +261,7 @@ sealed class Dashboard:Form {
                 if(File.Exists(journal)){
                     try{entries=File.ReadAllLines(journal,Encoding.UTF8).Reverse().Take(300).Reverse().ToArray();}catch(IOException){}
                 }
-                var rows=new List<string>{"华工有线 2.4    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
+                var rows=new List<string>{"华工有线 2.5    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
                 rows.AddRange(entries);rows.Add("");rows.Add("时间\t链路\t协商速率(Mbps)\t下载(B/s)\t上传(B/s)\t错误包增量\t丢弃包增量");
                 rows.AddRange(data.Select(x=>x.Export()));File.WriteAllLines(dialog.FileName,rows.ToArray(),Encoding.UTF8);
                 Record("诊断记录已导出。");
@@ -284,14 +292,17 @@ sealed class Dashboard:Form {
     }
     void Render(){
         bool can=!session.Active&&!busy;
-        foreach(Control c in new Control[]{adapter,username,secret,remember,login,fixedServer,timing,rescan,save,clear,manager,verify})c.Enabled=can;
+        foreach(Control c in new Control[]{adapter,username,secret,remember,login,fixedServer,timing,rescan,save,clear,manager,verify,driverButton})c.Enabled=can;
+        bool blocked=!session.Active&&!driver.CanLaunch();
+        driverButton.Text=blocked?"Npcap 引导":"Npcap 已安装";
+        driverButton.ForeColor=blocked?warn:Ui.Sea;
         run.Enabled=!busy;
         AcceptButton=can?run:null;
-        run.Text=session.Active?"断开连接":"连接校园网";
-        badge.Text=session.Status;badge.ForeColor=session.Alert?warn:session.Online?Ui.Sea:session.Active?Ui.Blue:Ui.Ink;
-        note.Text=session.Note;
+        run.Text=session.Active?"断开连接":blocked?"查看 Npcap 引导":"连接校园网";
+        badge.Text=blocked?driver.Title():session.Status;badge.ForeColor=blocked||session.Alert?warn:session.Online?Ui.Sea:session.Active?Ui.Blue:Ui.Ink;
+        note.Text=blocked?driver.Detail():session.Note;
         var t=session.Clock.Elapsed;duration.Text=String.Format("{0:00}:{1:00}:{2:00}",(int)t.TotalHours,t.Minutes,t.Seconds);
-        if(tray!=null){tray.Text="华工有线 · "+session.Status;trayStop.Enabled=session.Active&&!busy;}
+        if(tray!=null){tray.Text="华工有线 · "+badge.Text;trayStop.Enabled=session.Active&&!busy;}
     }
     Settings Gather(bool connect){
         var card=Current();
@@ -334,6 +345,7 @@ sealed class Dashboard:Form {
             return;
         }
         try{
+            if(!DriverReady())return;
             if(Session.Conflict()){Ui.Info(this,"请先退出原 Dr.COM 和其他 drcom4scut 实例，避免同时认证。");return;}
             if(Package.Locate(profile.Home)==null){ManageCore();return;}
             var s=Gather(true);
@@ -342,6 +354,28 @@ sealed class Dashboard:Form {
         }catch(InvalidDataException e){Ui.Info(this,e.Message);}
         catch{Ui.Info(this,"未能保存配置或启动认证，请先执行离线自检。");}
     }
+    DriverState RefreshDriver(){
+        driver=detectDriver();
+        return driver;
+    }
+    bool DriverReady(){
+        if(!driver.CanLaunch() || !RefreshDriver().CanLaunch()){
+            ShowDriver();
+            return false;
+        }
+        return true;
+    }
+    void ShowDriver(){
+        if(session.Active||busy||preview)return;
+        using(var guide=new NpcapGuide(RefreshDriver(),detectDriver)){
+            Render();
+            guide.ShowDialog(this);
+        }
+        RefreshDriver();
+        Record(driver.Title());
+        if(driver.CanLaunch())RefreshCards();
+        Render();
+    }
     void UpdatePackage(){
         bool ok=Package.Locate(profile.Home)!=null;
         coreLabel.Text=ok?"核心  2.3   ·   校验通过":"缺少核心或校验不符";
@@ -349,7 +383,7 @@ sealed class Dashboard:Form {
     }
     void ManageCore(){
         if(session.Active||busy||preview)return;
-        using(var f=new OpenFileDialog{Title="选择华工有线 2.4 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
+        using(var f=new OpenFileDialog{Title="选择华工有线 2.5 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
             if(f.ShowDialog(this)!=DialogResult.OK)return;
             try{
                 Package.Cache(profile.Home,Package.Read(f.FileName));
@@ -360,6 +394,7 @@ sealed class Dashboard:Form {
     }
     async void Verify(){
         if(busy||session.Active||preview)return;
+        if(!DriverReady())return;
         busy=true;Render();verify.Text="检查中…";
         try{
             var path=Package.Locate(profile.Home);

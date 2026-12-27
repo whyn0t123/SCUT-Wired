@@ -26,6 +26,7 @@ sealed class LinkGate {
 sealed class Session:IDisposable {
     readonly Profile profile;
     readonly Action<string> log;
+    readonly Func<DriverState> checkDriver;
     readonly LinkGate gate=new LinkGate();
     IEngine core;
 #if CHECKS
@@ -44,7 +45,9 @@ sealed class Session:IDisposable {
     bool? previousEap;
     int wait=60;
     bool useFixedServer;
-    public Session(Profile p,Action<string> logger){profile=p;log=logger;}
+    public Session(Profile p,Action<string> logger,Func<DriverState> check=null){
+        profile=p;log=logger;checkDriver=check??Npcap.Detect;
+    }
     public static bool Conflict(){
         foreach(string name in new[]{"DrMain","DrClient","drcom4scut"}){
             var ps=Process.GetProcessesByName(name);
@@ -85,6 +88,11 @@ sealed class Session:IDisposable {
             return;
         }
         if(act==Gate.Start){
+            var state=checkDriver();
+            if(!state.CanLaunch()){
+                Stop("连接因 Npcap 暂停，恢复后请手动连接。",true);
+                return;
+            }
 #if CHECKS
             if(Mock!=null)core=Mock();
             else

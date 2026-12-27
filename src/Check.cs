@@ -27,7 +27,7 @@ internal static class Checks {
         SimCore sim=null;
         var n=new Nic{Id=s.Card,Binding=s.Network,Up=true,Stats=true};
         var entries=new System.Collections.Generic.List<string>();
-        using(var a=new Session(p,entries.Add)){
+        using(var a=new Session(p,entries.Add,()=>DriverState.Running)){
             a.Mock=()=>{starts++;sim=new SimCore();return sim;};
             a.Start(s,false);
             for(int i=0;i<5;i++)a.Tick(n);
@@ -63,6 +63,77 @@ internal static class Checks {
             a.Disconnect(n);
             Test(!a.Active&&sim.off&&sim.dead,"manual logoff and cleanup");
             Test(!entries.Any(t=>t.Contains(s.User)||t.Contains(s.Secret)),"no credentials in event records");
+        }
+    }
+    static void DriverChecks(Profile store,Settings s,string[] args){
+        Test(!DriverState.Missing.CanLaunch()&&!DriverState.Incomplete.CanLaunch()&&
+             !DriverState.Disabled.CanLaunch()&&!DriverState.Conflict.CanLaunch()&&!DriverState.Stopped.CanLaunch(),
+             "unusable drivers never launch a core");
+        Test(Npcap.Classify(false,null,false,false,false,false,false)==DriverState.Missing,"fresh machine");
+        Test(Npcap.Classify(false,null,false,false,false,true,true)==DriverState.Missing,"legacy WinPcap alone is insufficient");
+        Test(Npcap.Classify(true,true,false,true,false,false,false)==DriverState.Incomplete,"missing runtime");
+        Test(Npcap.Classify(true,null,false,false,true,true,false)==DriverState.Incomplete,"stale registration without driver");
+        Test(Npcap.Classify(false,null,false,true,true,true,false)==DriverState.Incomplete,"orphaned driver files");
+        Test(Npcap.Classify(true,true,false,true,true,true,true)==DriverState.Conflict,"mismatched compatibility libraries");
+        Test(Npcap.Classify(true,null,true,true,true,true,false)==DriverState.Disabled,"disabled service");
+        Test(Npcap.Classify(true,false,false,true,true,true,false)==DriverState.Stopped,"stopped service");
+        Test(Npcap.Classify(true,true,false,true,true,false,false)==DriverState.Running,"native Npcap directory");
+        Test(Npcap.Classify(true,true,false,true,false,true,false)==DriverState.Running,"compatible directory");
+        Test(Npcap.Classify(null,null,false,true,true,true,false)==DriverState.Unconfirmed&&
+            DriverState.Unconfirmed.CanLaunch(),"denied service query does not force reinstall");
+        string before=Environment.GetEnvironmentVariable("PATH");
+        var child=Npcap.Prepare(new ProcessStartInfo{UseShellExecute=false});
+        Test(child.EnvironmentVariables["PATH"]==Path.Combine(Environment.SystemDirectory,"Npcap")+";"+Environment.SystemDirectory&&
+            Environment.GetEnvironmentVariable("PATH")==before,"only the child gets the two system runtime paths");
+        Test(Npcap.Download=="https://npcap.com/#download","fixed official download page");
+        DriverState test=DriverState.Missing;
+        int starts=0;
+        var net=new Nic{Id=s.Card,Binding=s.Network,Up=true};
+        using(var a=new Session(store,delegate{},()=>test)){
+            a.Mock=()=>{starts++;return new SimCore();};
+            a.Start(s,true);a.Tick(net);
+            Test(!a.Active&&a.Alert&&starts==0,"missing driver stops a manual start before launch");
+            test=DriverState.Running;
+            a.Tick(net);
+            Test(starts==0,"detecting an installation does not submit credentials");
+            a.Start(s,true);a.Tick(net);
+            Test(starts==1&&a.Active,"manual connection allowed after repair");
+            a.Tick(null);test=DriverState.Stopped;
+            for(int i=0;i<6;i++)a.Tick(net);
+            Test(!a.Active&&a.Alert&&starts==1,"reconnect checks driver again and stops retrying");
+        }
+        test=DriverState.Missing;
+        using(var form=new Dashboard(store,true,true,()=>test)){
+            ShowForTest(form);
+            Test(form.Visible&&!form.WaitingHidden&&form.Controls.OfType<Button>().Any(x=>x.Text=="Npcap 引导"),
+                "autorun stays visible without the driver");
+            Snapshot(form,args,"missing-driver.png");
+        }
+        using(var guide=new NpcapGuide(test,()=>test)){
+            ShowForTest(guide);
+            var open=guide.Controls.OfType<Button>().Single(x=>x.Text=="打开 Npcap 官网");
+            Test(open.Visible&&guide.AcceptButton==null,"installer page requires an explicit click");
+            Snapshot(guide,args,"guide.png");
+            test=DriverState.Disabled;guide.Recheck();
+            Test(!open.Visible&&!guide.State.CanLaunch(),"disabled service asks for an administrator instead of a download");
+            test=DriverState.Stopped;guide.Recheck();
+            Test(guide.State==test&&open.Visible,"recheck reports stopped service");
+            test=DriverState.Running;guide.Recheck();
+            Test(!open.Visible&&guide.State.CanLaunch()&&guide.AcceptButton==guide.CancelButton,
+                 "repair replaces download instructions with a return action");
+            Snapshot(guide,args,"installed.png");
+        }
+        Test(store.Read().Secret==s.Secret&&store.Registered(),"driver guide leaves saved settings untouched");
+    }
+    static void ShowForTest(Form form){
+        form.StartPosition=FormStartPosition.Manual;form.ShowInTaskbar=false;
+        form.Location=new System.Drawing.Point(-15000,-15000);form.Show();Application.DoEvents();
+    }
+    static void Snapshot(Form form,string[] args,string name){
+        if(args.Length==0)return;
+        using(var bmp=new System.Drawing.Bitmap(form.Width,form.Height)){
+            form.DrawToBitmap(bmp,new System.Drawing.Rectangle(0,0,form.Width,form.Height));
+            bmp.Save(Path.Combine(args[0],name));
         }
     }
 #endif
@@ -157,6 +228,10 @@ internal static class Checks {
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             s.Remember=true;s.Login=true;
             store.Save(s);
+#if CHECKS
+            Console.WriteLine("Local Npcap preflight: "+Npcap.Detect());
+            DriverChecks(store,s,args);
+#endif
             using(var hidden=new Dashboard(store,true,true)){
                 hidden.StartPosition=FormStartPosition.Manual;hidden.ShowInTaskbar=false;
                 hidden.Location=new System.Drawing.Point(-15000,-15000);
