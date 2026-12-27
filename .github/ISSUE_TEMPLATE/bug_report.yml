@@ -1,0 +1,29 @@
+name: 反馈故障
+description: 提交脱敏后的复现步骤、现象和预期行为
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请勿上传账号、密码、MAC、完整日志、运行目录或配置文件。
+        安全漏洞请遵循 SECURITY.md 的说明私下报告。
+  - type: input
+    id: version
+    attributes:
+      label: 桌面端、核心和 Windows 版本
+      placeholder: 2.4 测试版 / 核心 2.3 / Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤和预期行为
+      description: 请简述网线状态、自动连接、TUN、系统代理和固定认证地址选项是否开启。
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: 实际现象
+      description: 可提供脱敏后的状态和相对时间顺序，区分 EAP、UDP 和应用层表现。
+    validations:
+      required: true
