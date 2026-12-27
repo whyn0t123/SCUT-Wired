@@ -6,21 +6,26 @@
 
 本项目由社区独立维护，与华南理工大学及上游项目无官方隶属关系。请在获准使用的校园网内用自己的账号连接，遵守学校的网络管理规定。
 
-## 快速开始
+**[下载 Windows x64 成品 ZIP（2.95 MiB）](https://github.com/whyn0t123/SCUT-Wired/releases/download/v2.4.0-beta.1/SCUT-Wired-2.4.0-beta.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.4.0-beta.1) · [全部版本](https://github.com/whyn0t123/SCUT-Wired/releases)
 
-仓库提供源码，直接下载源码 ZIP 需要先编译。运行程序需要 .NET Framework 4.8 和 [Npcap](https://npcap.com/)。在配好 Rust、C++ 构建工具和 Npcap SDK 的 Windows x64 电脑上，从项目根目录运行以下命令。请把 SDK 路径换成本机位置。
+## 第一次使用
+
+1. 确认已在[学校网上营业厅](https://net.scut.edu.cn/)开通宿舍校园网，按学校分配的信息配置电脑的有线 IPv4 地址、网关和 DNS。
+2. 运行客户端需要 .NET Framework 4.8 和 [Npcap 驱动](https://npcap.com/#download)。安装 Npcap 时保留 WinPcap API 兼容模式。成品无需 SDK 或编译工具。
+3. 下载上方成品 ZIP，完整解压到固定文件夹。保留 `Wired.exe` 和同目录下的 `drcom4scut-0.6.1-scut23-x64.zip`，内层 ZIP 无需解压。GitHub 标为 **Source code** 的压缩包供自行编译使用。
+4. 接好网线，让其他认证客户端正常下线并退出。双击 `Wired.exe`，选择接网线的以太网卡，点击 **离线自检**。自检使用模拟账号，不会登录校园网。
+5. 输入宿舍校园网账号和密码，点击 **连接校园网**。看到“完整认证成功”后，用浏览器验证联网。
+
+需要自动连接时，先断开，在个人电脑上勾选 **在本机加密记住密码** 和 **登录 Windows 后在托盘自动连接**，点击 **保存设置**，再连接。关闭窗口后程序仍在托盘运行。要主动下线，请先点 **断开连接**，再点 **退出程序**。
+
+## 从源码构建
+
+请先阅读 [Windows 构建与测试](docs/BUILD.md)。在配好 Rust、C++ 构建工具和 Npcap SDK 的 Windows x64 电脑上，从项目根目录运行以下命令。请把 SDK 路径换成本机位置。
 
 ```powershell
 py -3 tools\build.py --sdk "C:\SDK\npcap-sdk-1.15" --test
 .\dist\Wired.exe
 ```
-
-首次构建请先读 [Windows 构建与测试](docs/BUILD.md)。保持 `Wired.exe` 和同目录下的核心 ZIP 在一起，内层压缩包无需解压。
-
-1. 在旧客户端正常下线并退出，避免两个客户端同时认证。切换时网络可能短暂中断。
-2. 选择接网线的以太网网卡，点击 **离线自检**。自检使用模拟账号，不会登录校园网。
-3. 输入完整校园网账号和密码，点击 **连接校园网**。看到“完整认证成功”后再检查实际联网情况。
-4. 需要自动登录时，断开后勾选 **在本机加密记住密码** 和 **登录 Windows 后在托盘自动连接**，保存设置。关闭窗口会保留托盘进程。要主动下线，请先点 **断开连接**，再点 **退出程序**。
 
 ## 它会做什么
 
