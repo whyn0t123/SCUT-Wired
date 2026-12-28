@@ -2,11 +2,13 @@
 
 面向华南理工大学有线校园网的第三方 Windows 托盘客户端。选择网卡后可以手动连接，也可以在登录 Windows 后自动连接。窗口分别显示 EAP 认证和 UDP 会话状态，方便判断连不上网时该从哪里查起。
 
-**桌面端 2.6 测试版 · 认证核心 2.3 · Windows 10/11 x64 · LGPL-3.0-or-later**
+**桌面端 2.7 测试版 · 认证核心 2.3 · Windows 10/11 x64 · LGPL-3.0-or-later**
 
 本项目由社区独立维护，与华南理工大学及上游项目无官方隶属关系。请在获准使用的校园网内用自己的账号连接，遵守学校的网络管理规定。
 
-**[下载 Windows x64 成品 ZIP](https://github.com/whyn0t123/SCUT-Wired/releases/download/v2.6.0-beta.1/SCUT-Wired-2.6.0-beta.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.6.0-beta.1) · [2.5 测试版](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.5.0-beta.1) · [全部版本](https://github.com/whyn0t123/SCUT-Wired/releases)
+**[下载 Windows x64 成品 ZIP](https://github.com/whyn0t123/SCUT-Wired/releases/download/v2.7.0-beta.1/SCUT-Wired-2.7.0-beta.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.7.0-beta.1) · [2.6 测试版](https://github.com/whyn0t123/SCUT-Wired/releases/tag/v2.6.0-beta.1) · [全部版本](https://github.com/whyn0t123/SCUT-Wired/releases)
+
+**刚才卡了一下？** 点主窗口或托盘里的 **标记卡顿**，再从连接记录旁的 **自动诊断** 打开最近快照。2.7 会区分有线链路、IP 配置、驱动、EAP、UDP 与网卡计数异常，给出依据和建议。[如何看诊断结果](docs/USAGE.md#自动诊断)
 
 ## 第一次使用
 
@@ -53,7 +55,7 @@ py -3 tools\build.py --sdk "C:\SDK\npcap-sdk-1.15" --test
 | 暂时没有流量 | 不据此重拨。能否维持会话由认证核心的协议状态判断。 |
 | EAP 已通过，UDP 心跳超时 | 保留已有的 EAP 状态，让 UDP 独立重试。收到明确拒绝或新认证请求时按协议处理。 |
 | TUN 开启时认证域名解析异常 | 可手动启用固定认证地址。此选项只影响认证服务器的选择，默认关闭。 |
-| 需要定位卡顿 | 点击 **标记卡顿**，再导出近期网卡流量、错误、丢弃和事件。分享前先脱敏。 |
+| 需要定位卡顿 | 默认自动分析本机信号。点 **标记卡顿**，关联最近 30 秒的异常。可选择开启网关延迟与认证域名监测。诊断本身不会重启认证。 |
 
 “已在线”只表示客户端观测到完整认证。游戏延迟、丢包和其他应用能否访问网络还取决于各自的连接。常见问题见 [连接与排查](docs/USAGE.md)。
 
