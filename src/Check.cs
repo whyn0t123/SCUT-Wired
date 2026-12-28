@@ -46,20 +46,24 @@ internal static partial class Checks {
             Test(!a.Online&&starts==1&&a.Active,"offline status delegates retry to same core");
             sim.UdpIssue="UDP 保活请求未收到有效回复";a.Tick(n);a.Tick(n);
             Test(!a.Online&&a.Status=="等待 UDP"&&entries.Count(x=>x.Contains("UDP 保活请求"))==1,"UDP recovery has a distinct status without duplicate messages");
+            Test(a.Phase==AuthPhase.Udp&&a.Issue==sim.UdpIssue,"session exposes a typed UDP condition without a second status read");
             Test(starts==1&&!sim.off&&!sim.dead,"retry does not trigger UI logoff");
             sim.UdpIssue=null;
             sim.value=true;a.Tick(n);
             Test(a.Online&&starts==1,"resume without duplicate authentication process");
+            Test(a.Phase==AuthPhase.Online&&a.Issue==null,"stale UDP evidence cleared on recovery");
             a.Tick(null);Test(sim.dead&&!a.Online&&a.Active,"stop core after cable removal");
             for(int i=0;i<5;i++)a.Tick(n);
             Test(starts==2&&!sim.dead,"cable return launches a single new core");
             Test(sim.FixedServer,"fixed server option survives cable reconnect");
             n.Binding="changed";a.Tick(n);
             Test(!a.Active&&sim.dead&&!sim.off,"network change stops without logoff on wrong network");
+            Test(a.Phase==AuthPhase.Changed,"report binding change after core disposal");
             n.Binding=s.Network;a.Start(s,true);a.Tick(n);
             sim.Eap=true;sim.value=true;a.Tick(n);
             sim.Eap=false;sim.value=false;a.Tick(n);
             Test(entries.Any(x=>x.Contains("EAP 已离线")),"EAP disconnect recorded explicitly");
+            Test(a.Phase==AuthPhase.EapLost,"online to EAP failure classified immediately");
             a.Disconnect(n);
             Test(!a.Active&&sim.off&&sim.dead,"manual logoff and cleanup");
             Test(!entries.Any(t=>t.Contains(s.User)||t.Contains(s.Secret)),"no credentials in event records");
@@ -232,6 +236,7 @@ internal static partial class Checks {
             Console.WriteLine("Local Npcap preflight: "+Npcap.Detect());
             DriverChecks(store,s,args);
             NetworkChecks(store,args);
+            DiagnosticChecks(args);
 #endif
             using(var hidden=new Dashboard(store,true,true)){
                 hidden.StartPosition=FormStartPosition.Manual;hidden.ShowInTaskbar=false;

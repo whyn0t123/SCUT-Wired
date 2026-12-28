@@ -15,12 +15,15 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 [assembly:System.Reflection.AssemblyTitle("华工有线 · 独立客户端")]
-[assembly:System.Reflection.AssemblyVersion("2.6.0.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("2.6.0-beta.1")]
+[assembly:System.Reflection.AssemblyVersion("2.7.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("2.7.0-beta.1")]
 
 namespace Wired {
 class Nic {
     public string Id, Name, Description, Binding, Ip, Mac;
+    public string Gateway,Mask;
+    public int IfIndex;
+    public bool AddressRead,LinkLocal,Duplicate,Multiple,HasDns;
     public bool Up;
     public long Speed, Rx, Tx, Err, Drop;
     public bool Stats;
@@ -56,6 +59,21 @@ class Nic {
                 n.Ip=addrs.FirstOrDefault();
                 if(n.Up && addrs.Length>0 && gws.Length>0 && n.Mac.Length==17)
                     n.Binding=Package.Digest(a.Id+"|"+n.Mac+"|"+String.Join(",",gws));
+                // Optional diagnostics must never affect network binding or authentication.
+                try{
+                    n.Gateway=gws.FirstOrDefault();
+                    n.Multiple=addrs.Length>1||gws.Length>1;
+                    n.LinkLocal=props.UnicastAddresses.Any(x=>x.Address.ToString().StartsWith("169.254."));
+                    n.HasDns=props.DnsAddresses.Count>0;
+                    n.AddressRead=true;
+                    var v4=props.GetIPv4Properties();
+                    if(v4!=null)n.IfIndex=v4.Index;
+                    var ip=props.UnicastAddresses.FirstOrDefault(x=>x.Address.ToString()==n.Ip);
+                    if(ip!=null){
+                        n.Duplicate=ip.DuplicateAddressDetectionState==DuplicateAddressDetectionState.Duplicate;
+                        if(ip.IPv4Mask!=null)n.Mask=ip.IPv4Mask.ToString();
+                    }
+                }catch(Exception){n.AddressRead=false;n.IfIndex=0;}
             } catch(NetworkInformationException){}
             try {
                 var s=a.GetIPv4Statistics();

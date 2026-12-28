@@ -100,6 +100,11 @@ namespace Wired {
         public bool? Eap { get;private set; }
         public bool IdleExtended {get;private set;}
         public string UdpIssue {get;private set;}
+        internal static bool KnownIssue(string text){
+            foreach(string code in new[]{"dns","bind","send","receive","hello","info","startup","heartbeat-alive","heartbeat-2","heartbeat-4","timeout","waiting"})
+                if(DescribeIssue(code)==text)return true;
+            return false;
+        }
         static string DescribeIssue(string code){
             switch(code){
                 case "dns":return "校园网认证域名解析失败";

@@ -20,6 +20,15 @@ sealed class Dashboard:Form {
     readonly List<Sample> data=new List<Sample>();
     readonly List<Entry> timeline=new List<Entry>();
     PauseDetector detector=new PauseDetector();
+    DiagnosticLog diagnostics=new DiagnosticLog();
+    readonly LinkProbe probe=new LinkProbe();
+    DiagnosticView diagnosticView;
+    Button diagnosisButton;
+    bool packageReady,otherClient;
+    DriverState? sampledDriver;
+    long nextLocal;
+    int localVersion,launchedVersion;
+    Task<Tuple<DriverState,bool,bool>> local;
     readonly Stopwatch elapsed=Stopwatch.StartNew();
     Nic previous;
     long last;
@@ -69,7 +78,7 @@ sealed class Dashboard:Form {
         }else if(autorun&&login.Checked){
             try{session.Start(s,false);hiddenStartup=true;}catch{Record("自动连接配置不完整，请重新保存。");}
         }
-        if(!session.Active && Package.Locate(p.Home)!=null)Record("华工有线 2.6 · 已核对 2.3 核心");
+        if(!session.Active && packageReady)Record("华工有线 2.7 · 已核对 2.3 核心");
         if(!test){
             timer.Tick+=delegate{Poll();};timer.Start();
             Poll();
@@ -97,6 +106,7 @@ sealed class Dashboard:Form {
     void InitTray(){
         menu=new ContextMenuStrip();
         menu.Items.Add("打开华工有线",null,delegate{Reveal();});
+        menu.Items.Add("自动诊断",null,delegate{Reveal();ShowDiagnosis();});
         menu.Items.Add("标记刚才的卡顿",null,delegate{Mark();});
         trayStop=menu.Items.Add("断开连接",null,delegate{if(session.Active)Toggle();});
         menu.Items.Add(new ToolStripSeparator());
@@ -130,7 +140,7 @@ sealed class Dashboard:Form {
     void Build(){
         SuspendLayout();
         AutoScaleMode=AutoScaleMode.None;
-        Text="华工有线  2.6  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
+        Text="华工有线  2.7  ·  测试版";StartPosition=FormStartPosition.CenterScreen;
         mainIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??(Icon)SystemIcons.Application.Clone();
         Icon=mainIcon;BackColor=Ui.Paper;Font=Ui.Font(10);ForeColor=Ui.Ink;
         MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;
@@ -138,7 +148,7 @@ sealed class Dashboard:Form {
         var icon=new PictureBox{Image=mainIcon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Bounds=new Rectangle(22,17,35,35)};
         Controls.Add(icon);
         Ui.Label(this,"华工有线",66,11,130,44,17,true);
-        Ui.Label(this,"SCUT  /  2.6  测试版",196,19,167,32,9,true,Ui.Sea);
+        Ui.Label(this,"SCUT  /  2.7  测试版",196,19,167,32,9,true,Ui.Sea);
         coreLabel=Ui.Label(this,"",370,17,230,34,9,false,Ui.Muted);
         coreLabel.TextAlign=ContentAlignment.MiddleRight;
         manager=Ui.Button(this,"管理核心",615,17,105,34,ManageCore);
@@ -196,7 +206,9 @@ sealed class Dashboard:Form {
         plot=new Plot{Data=data,Timeline=timeline,Bounds=new Rectangle(20,72,428,73)};
         graph.Controls.Add(plot);
         var history=Ui.Panel(this,366,371,468,173);
-        Ui.Label(history,"连接记录",19,9,144,36,12,true);
+        Ui.Label(history,"连接记录",19,9,113,36,12,true);
+        diagnosisButton=Ui.Button(history,"自动诊断",141,12,101,30,ShowDiagnosis);
+        diagnosisButton.Font=Ui.Font(9,true);diagnosisButton.ForeColor=Ui.Sea;
         var mark=Ui.Button(history,"标记卡顿",251,12,94,30,Mark);mark.Font=Ui.Font(9);
         var exp=Ui.Button(history,"导出记录",354,12,94,30,Export);exp.Font=Ui.Font(9);
         events=new ListBox{Bounds=new Rectangle(19,54,432,106),Font=Ui.Font(9),BorderStyle=BorderStyle.None,ForeColor=Ui.Muted,
@@ -216,6 +228,7 @@ sealed class Dashboard:Form {
         ResumeLayout(false);
     }
     void ResetChart(){
+        diagnostics=new DiagnosticLog();probe.Enable(false);otherClient=false;nextLocal=0;localVersion++;
         data.Clear();previous=null;last=0;detector=new PauseDetector();plot.Invalidate();
     }
     void ShowNetwork(){
@@ -232,7 +245,7 @@ sealed class Dashboard:Form {
             var items=Nic.Read();
             adapter.Items.Clear();adapter.Items.AddRange(items.ToArray());
             var choice=String.IsNullOrEmpty(selected)?items.FirstOrDefault():items.FirstOrDefault(x=>x.Id==selected);
-            if(choice!=null){adapter.SelectedItem=choice;selected=choice.Id;ShowNic(choice);}
+            if(choice!=null){if(selected!=choice.Id)ResetChart();adapter.SelectedItem=choice;selected=choice.Id;ShowNic(choice);}
             else{
                 ShowNic(null);
                 Record(items.Count==0?"未找到有线网卡，请检查驱动。":"原网卡不可用，请手动选择。");
@@ -263,7 +276,56 @@ sealed class Dashboard:Form {
         string detail=recent.Count==0?"尚无采样":recent.Any(x=>!x.Up)?"发现断链":recent.All(x=>!x.Valid)?"采样不足":
             "错误 "+recent.Sum(x=>x.Err)+"，丢弃 "+recent.Sum(x=>x.Drop);
         Record("手动标记 · 近 15 秒"+detail);
-        plot.Invalidate();if(!Visible)Balloon("已标记卡顿，"+detail+"。");
+        var d=diagnostics.Mark(DateTime.Now);
+        if(d!=null)Record("卡顿诊断 · "+d.At.ToString("HH:mm:ss")+" · "+d.Title);
+        plot.Invalidate();if(!Visible)Balloon("已标记卡顿，"+(d==null?detail:d.Title)+"。");
+    }
+    void ShowDiagnosis(){
+        if(busy||preview)return;
+        if(diagnosticView!=null){diagnosticView.Activate();return;}
+        if(!Enabled)return;
+        nextLocal=0;
+        using(var view=new DiagnosticView(diagnostics,probe,delegate(bool enabled){
+            probe.Enable(enabled);Diagnose(previous,false);
+        },Mark)){
+            diagnosticView=view;
+            try{view.ShowDialog(this);}finally{diagnosticView=null;}
+        }
+    }
+    void LocalStatus(long ms){
+        if(local!=null&&local.IsCompleted){
+            var result=local.Result;local=null;
+            if(result!=null&&launchedVersion==localVersion){
+                sampledDriver=result.Item1;
+                if(!session.Active){
+                    PackageStatus(result.Item2);
+                    otherClient=result.Item3;
+                }
+            }
+        }
+        if(session.Active)otherClient=false;
+        if(local!=null||ms<nextLocal)return;
+        nextLocal=ms+30000;
+        launchedVersion=localVersion;
+        bool active=session.Active,ready=packageReady;
+        local=Task.Run(()=>{
+            try{return Tuple.Create(detectDriver(),active?ready:Package.Locate(profile.Home)!=null,!active&&Session.Conflict());}
+            catch{return null;}
+        });
+    }
+    void Diagnose(Nic n,bool failed){
+        // Diagnosis is observational. Its failures must not enter Poll's authentication error path.
+        try{
+            long ms=elapsed.ElapsedMilliseconds;
+            LocalStatus(ms);probe.Tick(n,ms);
+            var d=Diagnosis.Analyze(DateTime.Now,n,data,sampledDriver??driver,packageReady,otherClient,
+                session.Phase,session.Issue,fixedServer.Checked,probe,failed);
+            var entry=diagnostics.Update(d);
+            diagnosisButton.ForeColor=d.Level==0?Ui.Sea:warn;
+            diagnosisButton.Text=d.Level==0?"自动诊断":d.Level==1?"诊断提示":"故障诊断";
+            if(entry!=null)Record(entry);
+            if(diagnosticView!=null)diagnosticView.RefreshStatus();
+        }catch{diagnosisButton.Text="诊断不可用";}
     }
     void Export(){
         using(var dialog=new SaveFileDialog{Filter="纯文本 (*.txt)|*.txt",FileName="SCUT-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt"}){
@@ -273,7 +335,12 @@ sealed class Dashboard:Form {
                 if(File.Exists(journal)){
                     try{entries=File.ReadAllLines(journal,Encoding.UTF8).Reverse().Take(300).Reverse().ToArray();}catch(IOException){}
                 }
-                var rows=new List<string>{"华工有线 2.6    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
+                var rows=new List<string>{"华工有线 2.7    最近事件与本次网卡采样","事件使用电脑本地时间。网速下降本身不代表掉线。",""};
+                if(diagnostics.Current!=null){rows.Add("当前诊断");rows.Add(diagnostics.Current.Text());}
+                foreach(var item in diagnostics.Items){
+                    rows.Add("");rows.Add(item.Mark?"手动标记于 "+item.Time.ToString("yyyy-MM-dd HH:mm:ss")+"，关联以下采样":"历史异常");rows.Add(item.Finding.Text());
+                }
+                rows.Add("");rows.Add("连接事件");
                 rows.AddRange(entries);rows.Add("");rows.Add("时间\t链路\t协商速率(Mbps)\t下载(B/s)\t上传(B/s)\t错误包增量\t丢弃包增量");
                 rows.AddRange(data.Select(x=>x.Export()));File.WriteAllLines(dialog.FileName,rows.ToArray(),Encoding.UTF8);
                 Record("诊断记录已导出。");
@@ -285,8 +352,10 @@ sealed class Dashboard:Form {
     }
     void Poll(){
         if(preview||busy)return;
+        Nic observed=null;
+        bool failed=false;
         try{
-            var n=Current();ShowNic(n);
+            var n=Current();observed=n;ShowNic(n);
             long now=elapsed.ElapsedMilliseconds;
             var sample=new Sample(DateTime.Now,n,previous,(now-last)/1000.0);
             if(previous!=null&&previous.Up&&!sample.Up)Record("本机有线链路断开");
@@ -297,14 +366,21 @@ sealed class Dashboard:Form {
             down.Text=sample.Valid?Rate(sample.Rx):"—";up.Text=sample.Valid?Rate(sample.Tx):"—";plot.Invalidate();
             bool wasActive=session.Active;
             session.Tick(n);
+            if(wasActive&&!session.Active){
+                nextLocal=0;localVersion++;
+                if(session.Phase==AuthPhase.Conflict)otherClient=true;
+                if(session.Phase==AuthPhase.Package)PackageStatus(false);
+            }
             if(wasActive&&!session.Active&&session.Alert&&!Visible)Balloon(session.Note);
-        }catch(System.Net.NetworkInformation.NetworkInformationException){drive.Text="暂时无法读取网卡统计。";}
+        }catch(System.Net.NetworkInformation.NetworkInformationException){drive.Text="暂时无法读取网卡统计。";failed=true;}
         catch(Exception){if(session.Active)session.Stop("核心启动或运行失败，请执行离线自检。",true);}
+        Diagnose(observed,failed);
         Render();
     }
     void Render(){
         bool can=!session.Active&&!busy;
         networkButton.Enabled=!busy;
+        diagnosisButton.Enabled=!busy;
         foreach(Control c in new Control[]{adapter,username,secret,remember,login,fixedServer,timing,rescan,save,clear,manager,verify,driverButton})c.Enabled=can;
         bool blocked=!session.Active&&!driver.CanLaunch();
         driverButton.Text=blocked?"Npcap 引导":"Npcap 已安装";
@@ -354,12 +430,12 @@ sealed class Dashboard:Form {
         if(session.Active){
             busy=true;Render();
             try{session.Disconnect(Current());}catch{session.Stop("本机认证已停止。",false);}
-            finally{busy=false;Render();}
+            finally{busy=false;localVersion++;nextLocal=0;Render();}
             return;
         }
         try{
             if(!DriverReady())return;
-            if(Session.Conflict()){Ui.Info(this,"请先退出原 Dr.COM 和其他 drcom4scut 实例，避免同时认证。");return;}
+            if(Session.Conflict()){otherClient=true;nextLocal=0;Diagnose(previous,false);Ui.Info(this,"请先退出原 Dr.COM 和其他 drcom4scut 实例，避免同时认证。");return;}
             if(Package.Locate(profile.Home)==null){ManageCore();return;}
             var s=Gather(true);
             if(s==null)return;
@@ -368,6 +444,7 @@ sealed class Dashboard:Form {
         catch{Ui.Info(this,"未能保存配置或启动认证，请先执行离线自检。");}
     }
     DriverState RefreshDriver(){
+        sampledDriver=null;localVersion++;nextLocal=0;
         driver=detectDriver();
         return driver;
     }
@@ -390,13 +467,17 @@ sealed class Dashboard:Form {
         Render();
     }
     void UpdatePackage(){
-        bool ok=Package.Locate(profile.Home)!=null;
+        localVersion++;nextLocal=0;
+        PackageStatus(Package.Locate(profile.Home)!=null);
+    }
+    void PackageStatus(bool ok){
+        packageReady=ok;
         coreLabel.Text=ok?"核心  2.3   ·   校验通过":"缺少核心或校验不符";
         coreLabel.ForeColor=ok?Ui.Sea:warn;
     }
     void ManageCore(){
         if(session.Active||busy||preview)return;
-        using(var f=new OpenFileDialog{Title="选择华工有线 2.6 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
+        using(var f=new OpenFileDialog{Title="选择华工有线 2.7 随附的 2.3 核心 ZIP",Filter="核心 ZIP (*.zip)|*.zip",FileName=Package.FileName}){
             if(f.ShowDialog(this)!=DialogResult.OK)return;
             try{
                 Package.Cache(profile.Home,Package.Read(f.FileName));
@@ -408,7 +489,7 @@ sealed class Dashboard:Form {
     async void Verify(){
         if(busy||session.Active||preview)return;
         if(!DriverReady())return;
-        busy=true;Render();verify.Text="检查中…";
+        busy=true;localVersion++;nextLocal=0;Render();verify.Text="检查中…";
         try{
             var path=Package.Locate(profile.Home);
             if(path==null)throw new InvalidDataException();

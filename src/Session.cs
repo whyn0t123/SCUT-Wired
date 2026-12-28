@@ -36,6 +36,8 @@ sealed class Session:IDisposable {
     public bool Online {get;private set;}
     public string Status="未连接",Note="请先确认有线网卡，填写校园网账号和密码。";
     public bool Alert;
+    internal AuthPhase Phase {get;private set;}
+    internal string Issue {get{return Phase==AuthPhase.Udp&&core!=null?core.UdpIssue:null;}}
     public readonly Stopwatch Clock=new Stopwatch();
     readonly Stopwatch attempt=new Stopwatch();
     readonly Stopwatch silence=new Stopwatch();
@@ -65,6 +67,7 @@ sealed class Session:IDisposable {
         gate.Reset(s.Card,s.Network,manual);
         user=s.User;password=s.Secret;card=s.Card;network=s.Network;
         Active=true;Alert=false;Online=false;
+        Phase=AuthPhase.Starting;
         Status="等待网络";Note="网线和网关就绪后，将使用固定网卡连接。";
         log(manual?"请求连接":"已启动，等待保存的有线网络");
     }
@@ -73,24 +76,25 @@ sealed class Session:IDisposable {
         if(core!=null){core.Dispose();core=null;}
         Online=false;Clock.Reset();attempt.Reset();silence.Reset();
     }
-    public void Stop(string message,bool error){
+    public void Stop(string message,bool error,AuthPhase cause=AuthPhase.Failed){
         Release();Active=false;user=null;password=null;
+        Phase=error?cause:AuthPhase.Idle;
         Status=error?"连接已暂停":"未连接";Note=message;Alert=error;log(message);
     }
     public void Tick(Nic n){
         if(!Active)return;
         Gate act=gate.Next(n,core!=null);
-        if(act==Gate.Changed){Stop("网关或硬件已变化，确认网络后请手动连接。",true);return;}
+        if(act==Gate.Changed){Stop("网关或硬件已变化，确认网络后请手动连接。",true,AuthPhase.Changed);return;}
         if(act==Gate.Hold)return;
         if(act==Gate.Pause){
             if(Online)log("认证中断 · 有线链路或网关不可用");
-            Release();Status="等待网络";Note="原有线网络连续就绪 5 次后再连接。";
+            Release();Phase=AuthPhase.Starting;Status="等待网络";Note="原有线网络连续就绪 5 次后再连接。";
             return;
         }
         if(act==Gate.Start){
             var state=checkDriver();
             if(!state.CanLaunch()){
-                Stop("连接因 Npcap 暂停，恢复后请手动连接。",true);
+                Stop("连接因 Npcap 暂停，恢复后请手动连接。",true,AuthPhase.Driver);
                 return;
             }
 #if CHECKS
@@ -98,9 +102,9 @@ sealed class Session:IDisposable {
             else
 #endif
             {
-            if(Conflict()){Stop("请先退出 Dr.COM 或其他认证核心，再连接。",true);return;}
+            if(Conflict()){Stop("请先退出 Dr.COM 或其他认证核心，再连接。",true,AuthPhase.Conflict);return;}
             string path=Package.Locate(profile.Home);
-            if(path==null){Stop("缺少正确的核心 ZIP，请点击“管理核心”。",true);return;}
+            if(path==null){Stop("缺少正确的核心 ZIP，请点击“管理核心”。",true,AuthPhase.Package);return;}
             core=new Engine(profile.Home,Package.Read(path));
             }
             core.Launch(user,password,card,false,wait,useFixedServer);
@@ -111,7 +115,7 @@ sealed class Session:IDisposable {
             recovering=false;previousEap=null;
             return;
         }
-        if(core.Exited){Stop("认证核心已退出，请核对账号、网卡和 Npcap 权限。",true);return;}
+        if(core.Exited){Stop("认证核心已退出，请核对账号、网卡和 Npcap 权限。",true,AuthPhase.Exited);return;}
         bool? ok=core.Online();
         if(ok.HasValue && core.Eap.HasValue && core.Eap!=previousEap){
             if(!Online && recovering)log(core.Eap.Value?"EAP 认证恢复":"EAP 认证已中断");
@@ -125,6 +129,7 @@ sealed class Session:IDisposable {
                 Clock.Restart();recovering=false;
             }
             Online=true;silence.Reset();attempt.Reset();
+            Phase=AuthPhase.Online;
             if(core.IdleExtended&&!extensionReported)
                 log("EAP 等待到期 · UDP 心跳正常，保持当前会话");
             extensionReported=core.IdleExtended;
@@ -140,6 +145,7 @@ sealed class Session:IDisposable {
             recovering=true;
             Online=false;Clock.Reset();attempt.Restart();
         }
+        Phase=Classify(ok,core.Eap,core.UdpIssue,recovering,attempt.Elapsed.TotalSeconds);
         if(!ok.HasValue&&attempt.Elapsed.TotalSeconds<10){
             Status="等待确认";Note="等待认证核心刷新状态。";return;
         }
@@ -159,6 +165,17 @@ sealed class Session:IDisposable {
         }
         Status=ok.HasValue?"等待重连":"等待确认";
         Note=attempt.Elapsed.TotalSeconds>45?"还未确认在线，请检查账号后缀、密码及网卡权限。":"由认证核心处理重试，不重复启动。";
+    }
+    // Keep normal initial handshakes separate from a loss of an established session.
+    internal static AuthPhase Classify(bool? ok,bool? eap,string issue,bool lost,double seconds){
+        if(ok==true)return AuthPhase.Online;
+        if(!ok.HasValue)return lost||seconds>=10?AuthPhase.Unknown:AuthPhase.Starting;
+        if(eap==true){
+            bool error=!String.IsNullOrEmpty(issue)&&issue!="等待新的 UDP 心跳确认";
+            return lost||error||seconds>=20?AuthPhase.Udp:AuthPhase.Starting;
+        }
+        if(!lost&&seconds<45)return AuthPhase.Starting;
+        return eap==false?(lost?AuthPhase.EapLost:AuthPhase.EapWait):AuthPhase.Unknown;
     }
     public bool Disconnect(Nic current){
         var e=core;
